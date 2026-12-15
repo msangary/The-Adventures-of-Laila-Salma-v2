@@ -235,7 +235,9 @@ window.LailaSalma = window.LailaSalma || {};
         if (!m || !m.emissive) continue;
         const mult = (entry && entry.mult) || 1.0;
         m.emissive.setHex(winColHex);
-        m.emissiveIntensity = winEmissiveIntensity * mult;
+        // v2: glass windows (dayMult 0) stay clear by day and only glow warm at sunset / night
+        const useDayMult = mode === 0 && entry && entry.dayMult !== undefined;
+        m.emissiveIntensity = winEmissiveIntensity * (useDayMult ? entry.dayMult : mult);
       }
     }
 

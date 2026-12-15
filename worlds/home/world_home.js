@@ -101,17 +101,28 @@ window.LailaSalma = window.LailaSalma || {};
   function createDetailedWindow(w, h, winMat, frameMat, shutterHex) {
     const g = new THREE.Group();
     const frame = new THREE.Mesh(new THREE.BoxGeometry(w + 0.28, h + 0.28, 0.17), frameMat);
+    frame.position.z = -0.07; // v2: set back behind the pane so the glass never z-fights with the frame slab (was horizontal banding)
     g.add(frame);
     const lintel = new THREE.Mesh(new THREE.BoxGeometry(w + 0.44, 0.13, 0.26), frameMat);
     lintel.position.set(0, h * 0.5 + 0.16, 0.05);
     g.add(lintel);
     const glass = new THREE.Mesh(new THREE.BoxGeometry(w, h, 0.19), winMat);
+    glass.castShadow = false; glass.receiveShadow = false; // v2: no shadow-map banding across the pane
     g.add(glass);
     // Cross mullions
     const mV = new THREE.Mesh(new THREE.BoxGeometry(0.07, h + 0.04, 0.22), frameMat);
     g.add(mV);
     const mH = new THREE.Mesh(new THREE.BoxGeometry(w + 0.04, 0.07, 0.22), frameMat);
     mH.position.y = 0.08; g.add(mH);
+    // v2: slim inner sash border so the glass reads as framed panes
+    [[0, h * 0.5 - 0.025, w + 0.04, 0.07], [0, -h * 0.5 + 0.025, w + 0.04, 0.07]].forEach(b => {
+      const bar = new THREE.Mesh(new THREE.BoxGeometry(b[2], b[3], 0.23), frameMat);
+      bar.position.set(b[0], b[1], 0.01); g.add(bar);
+    });
+    [-1, 1].forEach(sx => {
+      const bar = new THREE.Mesh(new THREE.BoxGeometry(0.07, h, 0.23), frameMat);
+      bar.position.set(sx * (w * 0.5 - 0.02), 0, 0.01); g.add(bar);
+    });
     // Sill ledge & sculpted support corbels
     const sill = new THREE.Mesh(new THREE.BoxGeometry(w + 0.44, 0.12, 0.36), frameMat);
     sill.position.set(0, -h * 0.5 - 0.12, 0.09); g.add(sill);
@@ -490,6 +501,51 @@ window.LailaSalma = window.LailaSalma || {};
       return m;
     }
 
+    // v2: Real-looking window glass: sky-tinted reflective pane (no warm emissive wash-out by day),
+    // warm lit-interior glow only at sunset / night (dayMult 0), with a soft emissive map capped below bloom threshold.
+    let _glassTex = null, _glowTex = null;
+    const _glassCache = {};
+    function getGlassTextures() {
+      if (_glassTex) return;
+      const c = document.createElement('canvas'); c.width = 128; c.height = 128;
+      const x = c.getContext('2d');
+      const gr = x.createLinearGradient(0, 0, 0, 128);
+      gr.addColorStop(0, '#2f6aa6'); gr.addColorStop(0.55, '#5f9fd0'); gr.addColorStop(1, '#a4cfe9');
+      x.fillStyle = gr; x.fillRect(0, 0, 128, 128);
+      // soft diagonal sky reflection streaks + a hint of cloud
+      x.fillStyle = 'rgba(255,255,255,0.20)';
+      x.beginPath(); x.moveTo(8, 128); x.lineTo(44, 128); x.lineTo(104, 0); x.lineTo(68, 0); x.closePath(); x.fill();
+      x.fillStyle = 'rgba(255,255,255,0.11)';
+      x.beginPath(); x.moveTo(54, 128); x.lineTo(70, 128); x.lineTo(124, 0); x.lineTo(108, 0); x.closePath(); x.fill();
+      x.fillStyle = 'rgba(255,255,255,0.18)';
+      x.beginPath(); x.ellipse(36, 30, 24, 8, 0, 0, Math.PI * 2); x.fill();
+      _glassTex = new THREE.CanvasTexture(c);
+      const c2 = document.createElement('canvas'); c2.width = 64; c2.height = 64;
+      const y = c2.getContext('2d');
+      const g2 = y.createRadialGradient(32, 40, 4, 32, 36, 44);
+      g2.addColorStop(0, 'rgb(190,190,190)'); g2.addColorStop(1, 'rgb(105,105,105)');
+      y.fillStyle = g2; y.fillRect(0, 0, 64, 64);
+      // curtain edges + sill shadow so lit windows read as lived-in, never a flat glowing slab
+      y.fillStyle = 'rgba(70,40,20,0.5)'; y.fillRect(0, 0, 9, 64); y.fillRect(55, 0, 9, 64);
+      y.fillStyle = 'rgba(40,24,12,0.45)'; y.fillRect(0, 0, 64, 7);
+      _glowTex = new THREE.CanvasTexture(c2);
+    }
+    function makeGlassWindowMat(tintHex, mult) {
+      const key = (tintHex || 0) + '_' + (mult || 1);
+      if (_glassCache[key]) return _glassCache[key];
+      getGlassTextures();
+      const gWin = (LS.GRAPHICS_CONFIG && LS.GRAPHICS_CONFIG.lighting && LS.GRAPHICS_CONFIG.lighting.warmWindowGlow) || {};
+      const m = new THREE.MeshStandardMaterial({
+        color: 0xcfe3f5, map: _glassTex,
+        emissive: new THREE.Color(gWin.nightColor || 0xffc454), emissiveMap: _glowTex, emissiveIntensity: 0,
+        roughness: 0.22, metalness: 0.0, envMapIntensity: 0.18
+      });
+      m.color.multiply(new THREE.Color(0xffffff).lerp(new THREE.Color(tintHex || 0xffffff), 0.12));
+      W.warmWindowMats.push({ mat: m, mult: Math.min(0.9, 0.8 * (mult || 1.0)), dayMult: 0 });
+      _glassCache[key] = m;
+      return m;
+    }
+
     function addCollider(x, z, hw, hd) {
       W.colliders.push({ minX: x - hw, maxX: x + hw, minZ: z - hd, maxZ: z + hd });
     }
@@ -579,7 +635,7 @@ window.LailaSalma = window.LailaSalma || {};
       // Build All Open-Hub Metropolitan, Airport, Town Square, Riverfront & Park Districts!
       if (LS.buildOpenHubDistricts) {
         LS.buildOpenHubDistricts(worldGroup, W, {
-          addCollider, addCircleCol, addObbCol, makeWarmWindowMat,
+          addCollider, addCircleCol, addObbCol, makeWarmWindowMat, makeGlassWindowMat,
           createParkBench, createStreetLamp, createFlowerPlanter, createDetailedWindow, createPottedTree,
           createSchoolMiniBus
         });
@@ -680,7 +736,7 @@ window.LailaSalma = window.LailaSalma || {};
       const terraRoof = LS.makeStylizedPBRMat(0xffffff, { map: LS.createRoofTileTexture('#c25a3c'), microKind: 'roof', microRepX: 5, microRepY: 4, roughness: 0.72 });
       const woodMat = LS.makeStylizedPBRMat(0x6e472b, { microKind: 'wood', microRepX: 2, microRepY: 2, roughness: 0.56 });
       const railMat = LS.makeStylizedPBRMat(0x32404d, { roughness: 0.34, metalness: 0.45 });
-      const winMat = makeWarmWindowMat(0x9bd3f2, 1.0);
+      const winMat = makeGlassWindowMat(0xffffff, 1.0);
       const ivyMat = LS.makeToonMat(0x3f8f47);
 
       const mainBody = new THREE.Mesh(new THREE.BoxGeometry(19.6, 11.4, 11.6), creamMat);
@@ -719,9 +775,9 @@ window.LailaSalma = window.LailaSalma || {};
       lobbyFrame.position.set(0, 1.8, 5.95); g.add(lobbyFrame);
 
       const doorGlass = new THREE.Mesh(new THREE.BoxGeometry(2.65, 2.85, 0.25), winMat);
-      doorGlass.position.set(0, 1.52, 6.26); g.add(doorGlass);
+      doorGlass.position.set(0, 1.52, 6.32); // v2: pushed out of the lobby frame slab (no z-fight banding) g.add(doorGlass);
       const doorMull = new THREE.Mesh(new THREE.BoxGeometry(0.14, 2.85, 0.30), woodMat);
-      doorMull.position.set(0, 1.52, 6.30); g.add(doorMull);
+      doorMull.position.set(0, 1.52, 6.36); g.add(doorMull);
 
       for (let i = -3; i <= 3; i++) {
         const strip = new THREE.Mesh(
@@ -794,36 +850,8 @@ window.LailaSalma = window.LailaSalma || {};
       const capMat = LS.makeStylizedPBRMat(0xc46b4b, { microKind: 'roof', microRepX: 3, microRepY: 1, roughness: 0.72 });
       const ironMat = LS.makeStylizedPBRMat(0x2d3748, { roughness: 0.38, metalness: 0.45 });
 
-      function addWallSpan(x1, z1, x2, z2) {
-        const len = Math.hypot(x2 - x1, z2 - z1);
-        const mx = (x1 + x2) * 0.5, mz = (z1 + z2) * 0.5;
-        const ang = Math.atan2(x2 - x1, z2 - z1);
-        const g = new THREE.Group();
-        g.position.set(mx, 0, mz); g.rotation.y = ang;
-        const base = new THREE.Mesh(new THREE.BoxGeometry(0.48, 1.18, len + 0.14), wallMat);
-        base.position.y = 0.59; base.castShadow = true; base.receiveShadow = true; g.add(base);
-        const cap = new THREE.Mesh(new THREE.BoxGeometry(0.62, 0.14, len + 0.14), capMat);
-        cap.position.y = 1.24; g.add(cap);
-        const rail = new THREE.Mesh(new THREE.BoxGeometry(0.12, 0.68, len + 0.14), ironMat);
-        rail.position.y = 1.62; g.add(rail);
-        worldGroup.add(g);
-        addObbCol(mx, mz, ang, 0.45, len * 0.5);
-      }
-
-      // 20-segment curved circular garden wall leaving South Gate (theta~PI/2) & North Path (theta~-PI/2) open
-      const segCount = 20;
-      for (let i = 0; i < segCount; i++) {
-        const a0 = (i / segCount) * Math.PI * 2;
-        const a1 = ((i + 1) / segCount) * Math.PI * 2;
-        const mid = (a0 + a1) * 0.5;
-        // Gap at South (+Z => angle PI/2) and North (-Z => angle 3*PI/2)
-        if (Math.abs(mid - Math.PI * 0.5) < 0.32) continue;
-        if (Math.abs(mid - Math.PI * 1.5) < 0.25) continue;
-        addWallSpan(
-          hc.x + Math.cos(a0) * wallR, hc.z + Math.sin(a0) * wallR,
-          hc.x + Math.cos(a1) * wallR, hc.z + Math.sin(a1) * wallR
-        );
-      }
+      // v2: the circular perimeter wall around the apartment building was removed (visuals + colliders).
+      // The community sign-gate (pillars, sign arch, boom arm) is kept as a free-standing entrance landmark.
 
       // Twin South Gate Pillars flanking South Entrance
       const gateZ = hc.z + Math.sin(Math.PI * 0.5 - 0.31) * wallR;
@@ -2586,25 +2614,8 @@ window.LailaSalma = window.LailaSalma || {};
     // 5. OPEN CENTRAL HALLWAY (x -3.6..+3.4, z -1.8..+3.0)
     // Open, uncluttered central floor connecting Entry, Living Room, TV Room,
     // Chef Kitchen, and Laila & Salma's Bedroom.
-    // v2: 6-seat family DINING TABLE restored in the open center (approved plan)
+    // v2: dining table removed - the open center is kept clear.
     // -----------------------------------------------------------------------
-    {
-      const DX = 1.0, DZ = 0.85;
-      if (AF && AF.buildBalconyKilimRug) {
-        const dRug = AF.buildBalconyKilimRug('sage', 3.7, 2.7);
-        dRug.position.set(DX, 0, DZ);
-        worldGroup.add(dRug);
-      }
-      if (AF && AF.buildDiningTableSet) {
-        const dSet = AF.buildDiningTableSet({ width: 2.0, depth: 1.0 });
-        dSet.position.set(DX, 0, DZ);
-        worldGroup.add(dSet);
-        (dSet.userData.chairOffsets || []).forEach(o => {
-          W.colliders.push({ type: 'circle', x: DX + o[0], z: DZ + o[1], r: 0.26 });
-        });
-      }
-      addCol(DX, DZ, 1.02, 0.52);
-    }
 
     // -----------------------------------------------------------------------
     // 6. STUDIO GHIBLI CHEF KITCHEN (North-Center-East: x -0.6..+4.9, z -7.6..-1.6)
@@ -3081,15 +3092,13 @@ window.LailaSalma = window.LailaSalma || {};
         ctx.strokeStyle = '#5c3721'; ctx.lineWidth = 1.1;
         ctx.strokeRect(toX(r[0]), toY(r[1]), toX(r[2]) - toX(r[0]), toY(r[3]) - toY(r[1]));
       });
-      // v2: partial TV wall, door gaps & dining table / bed markers
+      // v2: partial TV wall, door gaps & bed markers
       ctx.strokeStyle = '#5c3721'; ctx.lineWidth = 2.2;
       ctx.beginPath(); ctx.moveTo(toX(-5.8), toY(1.8)); ctx.lineTo(toX(-3.2), toY(1.8)); ctx.stroke();
       ctx.strokeStyle = '#fffaf0'; ctx.lineWidth = 2.0;
       [[5.2, 1.2, 6.8, 1.2], [-10.8, 3.2, -7.6, 3.2], [5.2, -1.6, 7.2, -1.6], [7.8, -1.0, 7.8, 0.8], [10.8, -3.8, 10.8, -1.9]].forEach(dg => {
         ctx.beginPath(); ctx.moveTo(toX(dg[0]), toY(dg[1])); ctx.lineTo(toX(dg[2]), toY(dg[3])); ctx.stroke();
       });
-      ctx.fillStyle = '#a0704a';
-      ctx.fillRect(toX(0.0), toY(0.35), toX(2.0) - toX(0.0), toY(1.35) - toY(0.35));
       ctx.fillStyle = '#c9a3b4';
       [4.10, 6.40].forEach(bz => ctx.fillRect(toX(10.1), toY(bz - 0.6), toX(12.3) - toX(10.1), toY(bz + 0.6) - toY(bz - 0.6)));
       ctx.fillStyle = '#8a6a50';
