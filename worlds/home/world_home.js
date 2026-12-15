@@ -623,7 +623,7 @@ window.LailaSalma = window.LailaSalma || {};
       // Home Community Circular Roundabout Paved Garden Courtyard & Center Medallion
       const yardPad = new THREE.Mesh(
         new THREE.CylinderGeometry(hcR, hcR + 0.25, 0.05, 48),
-        LS.makeStylizedPBRMat(0xebe2cf, { microKind: 'stone', microRepX: 4, microRepY: 4, roughness: 0.84 })
+        LS.makeSurfaceMat((LS.ghibli && LS.ghibli.getPaintedTex) ? LS.ghibli.getPaintedTex('meadow', 2.2, 2.2) : LS.createGrassTexture('tokyo'), { color: 0x86c06a })
       );
       yardPad.position.set(hc.x, 0.025, hc.z); yardPad.receiveShadow = true; worldGroup.add(yardPad);
 
@@ -730,9 +730,9 @@ window.LailaSalma = window.LailaSalma || {};
       g.position.set(ha.x, 0, ha.z);
       g.scale.set(0.76, 0.78, 0.72);
 
-      const creamMat = LS.makeStylizedPBRMat(0xffffff, { map: LS.createPlasterTexture('#fbf1df'), microKind: 'stucco', microRepX: 4, microRepY: 3, roughness: 0.88 });
-      const stoneBaseMat = LS.makeStylizedPBRMat(0xd9ccb8, { microKind: 'stone', microRepX: 6, microRepY: 1, roughness: 0.82 });
-      const peachTrim = LS.makeStylizedPBRMat(0xe8a87c, { microKind: 'stucco', microRepX: 3, microRepY: 1, roughness: 0.80 });
+      const creamMat = LS.makeStylizedPBRMat(0xf4dcae, { map: LS.createPlasterTexture('#dcc08a'), microKind: 'stucco', microRepX: 4, microRepY: 3, roughness: 0.88 });
+      const stoneBaseMat = LS.makeStylizedPBRMat(0xbfa985, { microKind: 'stone', microRepX: 6, microRepY: 1, roughness: 0.82 });
+      const peachTrim = LS.makeStylizedPBRMat(0xd99a6c, { microKind: 'stucco', microRepX: 3, microRepY: 1, roughness: 0.80 });
       const terraRoof = LS.makeStylizedPBRMat(0xffffff, { map: LS.createRoofTileTexture('#c25a3c'), microKind: 'roof', microRepX: 5, microRepY: 4, roughness: 0.72 });
       const woodMat = LS.makeStylizedPBRMat(0x6e472b, { microKind: 'wood', microRepX: 2, microRepY: 2, roughness: 0.56 });
       const railMat = LS.makeStylizedPBRMat(0x32404d, { roughness: 0.34, metalness: 0.45 });
@@ -758,14 +758,9 @@ window.LailaSalma = window.LailaSalma || {};
       const roofEave = new THREE.Mesh(new THREE.BoxGeometry(21.4, 0.24, 13.4), woodMat);
       roofEave.position.y = 11.62; roofEave.castShadow = true; g.add(roofEave);
 
-      const roof = new THREE.Mesh(new THREE.ConeGeometry(15.0, 3.4, 4), terraRoof);
-      roof.position.y = 13.1; roof.rotation.y = Math.PI / 4; roof.scale.set(1.06, 1.0, 0.72);
-      roof.castShadow = true; g.add(roof);
-      const ridgeCap = new THREE.Mesh(new THREE.CylinderGeometry(0.24, 0.32, 0.55, 8), LS.makeStylizedPBRMat(0xaa4b32, { microKind: 'roof', roughness: 0.68 }));
-      ridgeCap.position.y = 14.88; g.add(ridgeCap);
-
+      // v2 Area 1: the cone roof is replaced by a rooftop garden (built in area1_home_community.js)
       const chimney = new THREE.Mesh(new THREE.BoxGeometry(1.15, 2.4, 1.15), LS.makeStylizedPBRMat(0xb85842, { microKind: 'stone', roughness: 0.84 }));
-      chimney.position.set(-5.8, 13.5, -1.6); chimney.castShadow = true; g.add(chimney);
+      chimney.position.set(-5.8, 12.9, -1.6); chimney.castShadow = true; g.add(chimney);
 
       const stepLow = new THREE.Mesh(new THREE.BoxGeometry(5.2, 0.14, 2.05), stoneBaseMat);
       stepLow.position.set(0, 0.07, 6.55); stepLow.receiveShadow = true; g.add(stepLow);
@@ -775,14 +770,14 @@ window.LailaSalma = window.LailaSalma || {};
       lobbyFrame.position.set(0, 1.8, 5.95); g.add(lobbyFrame);
 
       const doorGlass = new THREE.Mesh(new THREE.BoxGeometry(2.65, 2.85, 0.25), winMat);
-      doorGlass.position.set(0, 1.52, 6.32); // v2: pushed out of the lobby frame slab (no z-fight banding) g.add(doorGlass);
+      doorGlass.position.set(0, 1.52, 6.32); g.add(doorGlass); // v2: pushed out of the lobby frame slab (no z-fight banding)
       const doorMull = new THREE.Mesh(new THREE.BoxGeometry(0.14, 2.85, 0.30), woodMat);
       doorMull.position.set(0, 1.52, 6.36); g.add(doorMull);
 
       for (let i = -3; i <= 3; i++) {
         const strip = new THREE.Mesh(
           new THREE.BoxGeometry(0.72, 0.16, 2.15),
-          LS.makeToonMat(Math.abs(i) % 2 === 0 ? 0x2a9d8f : 0xfff6e5)
+          LS.makeToonMat(Math.abs(i) % 2 === 0 ? 0x2a9d8f : 0xf3e2bf)
         );
         strip.position.set(i * 0.72, 3.62, 6.88);
         strip.rotation.x = 0.22; strip.castShadow = true; g.add(strip);
@@ -810,10 +805,7 @@ window.LailaSalma = window.LailaSalma || {};
           if (!(bx === 0 && by < 7)) {
             const slab = new THREE.Mesh(new THREE.BoxGeometry(3.8, 0.22, 1.45), peachTrim);
             slab.position.set(bx, by - 1.12, 6.42); slab.castShadow = true; g.add(slab);
-            const fbox = new THREE.Mesh(new THREE.BoxGeometry(2.0, 0.32, 0.34), LS.makeToonMat(0xb86643));
-            fbox.position.set(bx, by - 0.36, 7.16); g.add(fbox);
-            const ivy = new THREE.Mesh(new THREE.SphereGeometry(0.20, 7, 6), ivyMat);
-            ivy.scale.set(0.8, 1.8, 0.6); ivy.position.set(bx, by - 0.68, 7.18); g.add(ivy);
+            // v2 Area 1: flower boxes, railings and pots are instanced in area1_home_community.js
           }
         });
       });
@@ -853,35 +845,7 @@ window.LailaSalma = window.LailaSalma || {};
       // v2: the circular perimeter wall around the apartment building was removed (visuals + colliders).
       // The community sign-gate (pillars, sign arch, boom arm) is kept as a free-standing entrance landmark.
 
-      // Twin South Gate Pillars flanking South Entrance
-      const gateZ = hc.z + Math.sin(Math.PI * 0.5 - 0.31) * wallR;
-      const gateHalfW = Math.cos(Math.PI * 0.5 - 0.31) * wallR;
-      [-gateHalfW, gateHalfW].forEach(px => {
-        const pil = new THREE.Mesh(new THREE.BoxGeometry(1.1, 3.6, 1.1), wallMat);
-        pil.position.set(hc.x + px, 1.8, gateZ); pil.castShadow = true; worldGroup.add(pil);
-        const cap = new THREE.Mesh(new THREE.BoxGeometry(1.3, 0.22, 1.3), capMat);
-        cap.position.set(hc.x + px, 3.7, gateZ); worldGroup.add(cap);
-        addCollider(hc.x + px, gateZ, 0.65, 0.65);
-      });
-
-      const gateArch = new THREE.Mesh(
-        new THREE.BoxGeometry(gateHalfW * 2 + 1.4, 0.92, 0.36),
-        new THREE.MeshBasicMaterial({
-          map: LS.createSignTexture('🌿 HOME COMMUNITY 🏡', {
-            bg: '#234e44', border: '#e9c46a', color: '#fff8e7', font: 'bold 30px sans-serif', width: 512, height: 96
-          })
-        })
-      );
-      gateArch.position.set(hc.x, 3.75, gateZ); worldGroup.add(gateArch);
-
-      const armPivot = new THREE.Group();
-      armPivot.position.set(hc.x + gateHalfW - 0.6, 1.05, gateZ - 0.7);
-      for (let i = 0; i < 5; i++) {
-        const seg = new THREE.Mesh(new THREE.BoxGeometry(0.75, 0.11, 0.09), LS.makeToonMat(i % 2 === 0 ? 0xe63946 : 0xfffdf8));
-        seg.position.x = -0.45 - i * 0.75; armPivot.add(seg);
-      }
-      worldGroup.add(armPivot);
-      W.gateArmPivot = armPivot;
+      // v2 Area 1: the gate (pillars, arch sign, boom arm, guard booth) is built in area1_home_community.js
 
       // Courtyard benches facing the garden fountain + Bougainvillea garden beds & Roundabout Crosswalks (Area 6!)
       [[-4.8, 3.0, Math.PI / 2], [4.8, 3.0, -Math.PI / 2]].forEach(b => {
@@ -890,22 +854,7 @@ window.LailaSalma = window.LailaSalma || {};
         worldGroup.add(bn);
         addObbCol(b[0], b[1], b[2], 1.12, 0.36);
       });
-      [[-5.2, 10.6, 0], [5.2, 10.6, 0], [-7.4, -1.2, 0.45]].forEach(fp => {
-        const bed = createFlowerPlanter(2.4, 0.78, [0xd946ef, 0xf43f5e, 0xfbbf24]);
-        bed.position.set(fp[0], 0.05, fp[1]);
-        bed.rotation.y = fp[2];
-        worldGroup.add(bed);
-      });
-      // Crisp white pedestrian zebra crosswalks at South & North roundabout crossings
-      const cwMat = LS.makeStylizedPBRMat(0xfffaf0, { microKind: 'stone', roughness: 0.85 });
-      [19.0, -19.0].forEach(cz => {
-        for (let ci = -3; ci <= 3; ci++) {
-          const bar = new THREE.Mesh(new THREE.BoxGeometry(0.55, 0.014, 2.8), cwMat);
-          bar.position.set(ci * 0.95, 0.036, cz);
-          bar.receiveShadow = true;
-          worldGroup.add(bar);
-        }
-      });
+      // v2 Area 1: raised garden beds and zebra crosswalks are built in area1_home_community.js
 
       // Toggleable Home Town Bicycles for Laila & Salma (activated via BIKE HUD button inside home_neighborhood)
       if (LS.createHomeBike) {
@@ -918,6 +867,10 @@ window.LailaSalma = window.LailaSalma || {};
         W.homeBikes = { laila: bikeL, salma: bikeS };
         W.homeBikeList = [bikeL, bikeS];
       }
+    });
+
+    safeRun('area1_home_community', () => {
+      if (LS.buildArea1HomeCommunity) LS.buildArea1HomeCommunity(worldGroup, W, { addCollider, addCircleCol, addObbCol });
     });
 
     // -----------------------------------------------------------------------

@@ -134,11 +134,12 @@ window.LailaSalma = window.LailaSalma || {};
       const rg = R.ring || { x: 0, z: 0, innerRadius: 15.5, outerRadius: 22.5, width: 7.0 };
       const swRingGeo = new THREE.RingGeometry(rg.innerRadius - R.sidewalkMargin, rg.outerRadius + R.sidewalkMargin, 72, 1);
       swRingGeo.rotateX(-Math.PI / 2);
-      const swRing = new THREE.Mesh(swRingGeo, sidewalkMat);
+      const swRing = new THREE.Mesh(swRingGeo, (LS.area1 && LS.area1.getPavingMat) ? LS.area1.getPavingMat() : sidewalkMat);
       swRing.position.set(rg.x, 0.014, rg.z);
       swRing.receiveShadow = true;
       worldGroup.add(swRing);
 
+      if (swRingGeo.attributes.uv) { const suv = swRingGeo.attributes.uv, sp = swRingGeo.attributes.position; for (let i = 0; i < suv.count; i++) suv.setXY(i, sp.getX(i) * 0.22, sp.getZ(i) * 0.22); suv.needsUpdate = true; }
       const rdRingGeo = new THREE.RingGeometry(rg.innerRadius, rg.outerRadius, 72, 1);
       rdRingGeo.rotateX(-Math.PI / 2);
       if (rdRingGeo.attributes.uv && rdRingGeo.attributes.position) {
@@ -149,7 +150,7 @@ window.LailaSalma = window.LailaSalma || {};
         }
         uv.needsUpdate = true;
       }
-      const rdRing = new THREE.Mesh(rdRingGeo, roadMat);
+      const rdRing = new THREE.Mesh(rdRingGeo, (LS.area1 && LS.area1.getRingRoadMat) ? LS.area1.getRingRoadMat() : roadMat);
       rdRing.position.set(rg.x, 0.032, rg.z);
       rdRing.receiveShadow = true;
       worldGroup.add(rdRing);
@@ -4027,6 +4028,12 @@ window.LailaSalma = window.LailaSalma || {};
         const tz = Math.sin(a) * (rg.outerRadius + 4.2);
         if (isClearSpot(tx, tz, 0.8)) treeCoords.push([tx, tz]);
       }
+      // v2 Area 1: courtyard trees (explicit species) + boulevard trees lining the ring road
+      (LS.AREA1_TREES || []).forEach(t => treeCoords.push([t[0], t[1], t[2], t[3]]));
+      for (let a = 0.25 + Math.PI / 12, k = 0; a < Math.PI * 2 + 0.25; a += Math.PI / 6, k++) {
+        const tx = Math.cos(a) * (rg.outerRadius + 3.0), tz = Math.sin(a) * (rg.outerRadius + 3.0);
+        if (isClearSpot(tx, tz, 0.3)) treeCoords.push([tx, tz, k % 3 === 2 ? 'pine' : 'broad', 0.8]);
+      }
       // Flanking trees along radiating curved spline roads
       builtRoadCurves.forEach(rc => {
         if (rc.id === 'south_gate_plaza') return;
@@ -4067,204 +4074,67 @@ window.LailaSalma = window.LailaSalma || {};
         return merged;
       }
 
-      // v2 TREE UPGRADE: fuller, more natural hometown trees (instanced, shared geometry & materials).
-      //  - Broadleaf: root-flared trunk + 3 forked limbs, 3 stacked canopy clusters (main + crown + side clump)
-      //    with per-layer colour variation, random yaw / lean / size, and wind sway from the shared canopy material.
-      //  - Conifer: ~1 in 4 trees is a layered 4-tier evergreen for silhouette variety.
+      // v2 NATURAL TREES: smooth noise-displaced leaf clumps + alpha-cutout painted leaf cards (broadleaf)
+      // and drooping needle-frond boughs (pine). All geometry/materials are shared from LS.ghibli.getNaturalTreeKit()
+      // and instanced: 3 draw calls per species (trunk / canopy mass / leaf cards), wind sway from the shared material.
       const rndT = (function () { let s = 20261215; return function () { s = (s * 16807) % 2147483647; return (s - 1) / 2147483646; }; })();
-      const trunkParts = [];
-      const tBase = new THREE.CylinderGeometry(0.17, 0.36, 3.0, 8); tBase.translate(0, 1.5, 0); trunkParts.push(tBase);
-      for (let k = 0; k < 4; k++) {
-        const root = new THREE.CylinderGeometry(0.07, 0.20, 0.8, 6);
-        root.translate(0, 0.4, 0); root.rotateZ(-1.15); root.translate(0.10, 0.10, 0); root.rotateY(k * Math.PI / 2 + 0.45);
-        trunkParts.push(root);
-      }
-      for (let k = 0; k < 3; k++) {
-        const limb = new THREE.CylinderGeometry(0.06, 0.15, 1.5, 6);
-        limb.translate(0, 0.75, 0); limb.rotateZ(-0.62 - k * 0.07); limb.translate(0.04, 2.4 + k * 0.12, 0); limb.rotateY(k * 2.1 + 0.3);
-        trunkParts.push(limb);
-      }
-      const trunkGeo = mergeGeos(trunkParts);
-      // Evergreens get a plain short trunk (no forked limbs poking through the cones)
-      const coniTrunkGeo = (function () { const g = new THREE.CylinderGeometry(0.16, 0.30, 2.0, 7); g.translate(0, 1.0, 0); return mergeGeos([g]); })();
-
-      const fCfgT = (LS.GRAPHICS_CONFIG && LS.GRAPHICS_CONFIG.foliage) || {};
-      const cSunT = new THREE.Color(fCfgT.sunTop || 0xc9eb63);
-      const cMidT = new THREE.Color(fCfgT.midEmerald || 0x4aa84b);
-      const cShdT = new THREE.Color(fCfgT.shadeTeal || 0x276a5c);
-      // Small faceted leaf cluster (3-4 lobes) with baked 3-tone cel vertex colours, used for crown & side clumps
-      function makeClusterGeo(lobes) {
-        const parts = [];
-        const tc = new THREE.Color();
-        lobes.forEach((L, li) => {
-          const raw = new THREE.IcosahedronGeometry(L[3], 1);
-          const g = raw.index ? raw.toNonIndexed() : raw;
-          const p = g.attributes.position;
-          for (let i = 0; i < p.count; i++) {
-            const tuft = 1.0 + 0.10 * Math.sin(p.getX(i) * 3.7 + li * 2.3) * Math.cos(p.getZ(i) * 3.5 - p.getY(i) * 2.4);
-            let vy = p.getY(i) * 0.82 * tuft; if (vy < 0) vy *= 0.8;
-            p.setXYZ(i, p.getX(i) * 1.15 * tuft, vy, p.getZ(i) * 1.12 * tuft);
-          }
-          g.translate(L[0], L[1], L[2]);
-          g.computeVertexNormals();
-          const n = g.attributes.normal, pp = g.attributes.position;
-          const cols = new Float32Array(pp.count * 3);
-          for (let i = 0; i < pp.count; i++) {
-            const score = n.getY(i) * 0.6 + (pp.getY(i) - 2.4) * 0.22 + L[4];
-            if (score > 0.22) tc.copy(cMidT).lerp(cSunT, Math.min(1, 0.4 + (score - 0.22) * 1.3));
-            else if (score < -0.10) tc.copy(cMidT).lerp(cShdT, Math.min(1, 0.4 + (-0.10 - score) * 1.3));
-            else tc.copy(cMidT);
-            cols[i * 3] = tc.r; cols[i * 3 + 1] = tc.g; cols[i * 3 + 2] = tc.b;
-          }
-          g.setAttribute('color', new THREE.BufferAttribute(cols, 3));
-          parts.push(g);
-        });
-        let tv = 0; parts.forEach(g => { tv += g.attributes.position.count; });
-        const P = new Float32Array(tv * 3), N = new Float32Array(tv * 3), C = new Float32Array(tv * 3);
-        let off = 0;
-        parts.forEach(g => { P.set(g.attributes.position.array, off); N.set(g.attributes.normal.array, off); C.set(g.attributes.color.array, off); off += g.attributes.position.array.length; g.dispose(); });
-        const m = new THREE.BufferGeometry();
-        m.setAttribute('position', new THREE.BufferAttribute(P, 3));
-        m.setAttribute('normal', new THREE.BufferAttribute(N, 3));
-        m.setAttribute('color', new THREE.BufferAttribute(C, 3));
-        return m;
-      }
-      // [x, y, z, radius, tone-bias]
-      const crownGeo = makeClusterGeo([[0, 3.9, 0, 1.15, 0.2], [-0.7, 3.3, 0.5, 0.9, 0.05], [0.65, 3.4, -0.45, 0.95, 0.1]]);
-      const clumpGeo = makeClusterGeo([[0, 3.0, 0, 1.0, 0.0], [0.8, 2.7, 0.3, 0.8, -0.1], [-0.6, 3.3, -0.4, 0.85, 0.12]]);
-
-      // Layered evergreen: 4 stacked faceted cones with light-to-dark cel colouring
-      const coniGeo = (function () {
-        const tiers = [[1.75, 1.6, 1.7], [1.5, 1.5, 2.45], [1.25, 1.45, 3.2], [0.95, 1.4, 3.95], [0.6, 1.35, 4.7]];
-        const parts = [];
-        const tc = new THREE.Color();
-        const dark = new THREE.Color(0x1c4f38), mid = new THREE.Color(0x2c7a45), lite = new THREE.Color(0x6aa94c);
-        tiers.forEach((T, ti) => {
-          const raw = new THREE.ConeGeometry(T[0], T[1], 10, 1, false);
-          const g = raw.toNonIndexed();
-          const p = g.attributes.position;
-          for (let i = 0; i < p.count; i++) {
-            const jx = 1 + 0.08 * Math.sin(p.getX(i) * 5.1 + ti * 1.7 + p.getZ(i) * 3.3);
-            p.setXYZ(i, p.getX(i) * jx, p.getY(i), p.getZ(i) * jx);
-          }
-          g.translate(0, T[2], 0);
-          g.computeVertexNormals();
-          const pp = g.attributes.position, n = g.attributes.normal;
-          const cols = new Float32Array(pp.count * 3);
-          for (let i = 0; i < pp.count; i++) {
-            const hh = (pp.getY(i) - (T[2] - T[1] * 0.5)) / T[1];
-            tc.copy(dark).lerp(mid, Math.min(1, hh * 0.8 + 0.2 * ti / 4)).lerp(lite, Math.max(0, n.getY(i)) * 0.18 + ti * 0.04);
-            cols[i * 3] = tc.r; cols[i * 3 + 1] = tc.g; cols[i * 3 + 2] = tc.b;
-          }
-          g.setAttribute('color', new THREE.BufferAttribute(cols, 3));
-          parts.push(g);
-        });
-        let tv = 0; parts.forEach(g => { tv += g.attributes.position.count; });
-        const P = new Float32Array(tv * 3), N = new Float32Array(tv * 3), C = new Float32Array(tv * 3);
-        let off = 0;
-        parts.forEach(g => { P.set(g.attributes.position.array, off); N.set(g.attributes.normal.array, off); C.set(g.attributes.color.array, off); off += g.attributes.position.array.length; g.dispose(); });
-        const m = new THREE.BufferGeometry();
-        m.setAttribute('position', new THREE.BufferAttribute(P, 3));
-        m.setAttribute('normal', new THREE.BufferAttribute(N, 3));
-        m.setAttribute('color', new THREE.BufferAttribute(C, 3));
-        return m;
-      })();
-
       const wAmp = (LS.GRAPHICS_CONFIG && LS.GRAPHICS_CONFIG.wind && LS.GRAPHICS_CONFIG.wind.foliageAmp) || 0.10;
-      const canopyGeo = (LS.ghibli && LS.ghibli.createMultiLobeCanopyGeo)
-        ? LS.ghibli.createMultiLobeCanopyGeo()
-        : new THREE.IcosahedronGeometry(1.8, 1);
-      const canopyMat = (LS.ghibli && LS.ghibli.createGhibliMat)
-        ? LS.ghibli.createGhibliMat(0xffffff, { vertexColors: true, windSway: wAmp })
-        : LS.makeToonMat(0xffffff, { vertexColors: true });
-      const qIdT = (LS.ghibli && LS.ghibli.getQualityConfig && LS.ghibli.getQualityConfig().id) || 'high';
-      const useClump = qIdT !== 'lite';
-
-      // Decide species + per-tree transforms once (deterministic)
+      const kit = LS.ghibli.getNaturalTreeKit();
       const treeInfo = treeCoords.map((pt, i) => {
-        const conifer = rndT() < 0.24;
-        const s = 0.82 + rndT() * 0.52;
-        return { pt: pt, conifer: conifer, s: s, sy: 0.9 + rndT() * 0.26, yaw: rndT() * Math.PI * 2,
-          tx: (rndT() - 0.5) * 0.09, tz: (rndT() - 0.5) * 0.09, side: rndT() < 0.5 ? -1 : 1, r1: rndT(), r2: rndT(), r3: rndT() };
+        let pine = rndT() < 0.22;
+        let s = pine ? 0.85 + rndT() * 0.4 : 0.82 + rndT() * 0.5;
+        if (pt[2]) { pine = pt[2] === 'pine'; s = (pt[3] || 1) * (0.94 + (s % 0.12)); }
+        return { pt: pt, pine: pine, s: s, sx: 0.88 + rndT() * 0.3, sy: 0.9 + rndT() * 0.26, yaw: rndT() * Math.PI * 2,
+          tx: (rndT() - 0.5) * 0.08, tz: (rndT() - 0.5) * 0.08, r1: rndT() };
       });
-      const nBroad = treeInfo.filter(t => !t.conifer).length;
-      const nConi = treeInfo.length - nBroad;
-
-      const trunkIM = new THREE.InstancedMesh(trunkGeo, pierRailMat, Math.max(1, nBroad));
-      const coniTrunkIM = new THREE.InstancedMesh(coniTrunkGeo, pierRailMat, Math.max(1, nConi));
-      const canopyIM = new THREE.InstancedMesh(canopyGeo, canopyMat, Math.max(1, nBroad));
-      const crownIM = new THREE.InstancedMesh(crownGeo, canopyMat, Math.max(1, nBroad));
-      const clumpIM = new THREE.InstancedMesh(clumpGeo, canopyMat, Math.max(1, useClump ? nBroad : 1));
-      const coniIM = new THREE.InstancedMesh(coniGeo, canopyMat, Math.max(1, nConi));
-      trunkIM.castShadow = true; trunkIM.receiveShadow = true;
-      coniTrunkIM.castShadow = true; coniTrunkIM.receiveShadow = true;
-      canopyIM.castShadow = true; canopyIM.receiveShadow = true;
-      crownIM.castShadow = false; crownIM.receiveShadow = true;
-      clumpIM.castShadow = false; clumpIM.receiveShadow = true;
-      coniIM.castShadow = true; coniIM.receiveShadow = true;
+      const nBroad = treeInfo.filter(t => !t.pine).length;
+      const nPine = treeInfo.length - nBroad;
+      function mkIM(geo, mat, n, shadow) {
+        const im = new THREE.InstancedMesh(geo, mat, Math.max(1, n));
+        im.count = n; im.frustumCulled = false;
+        im.castShadow = !!shadow; im.receiveShadow = true;
+        return im;
+      }
+      const bTrunk = mkIM(kit.broad.trunk, kit.mats.bark, nBroad, true);
+      const bClump = mkIM(kit.broad.clumps, kit.mats.clump, nBroad, true);
+      const bCards = mkIM(kit.broad.cards, kit.mats.card, nBroad, false);
+      const pTrunk = mkIM(kit.pine.trunk, kit.mats.bark, nPine, true);
+      const pCore = mkIM(kit.pine.core, kit.mats.clump, nPine, true);
+      const pFrond = mkIM(kit.pine.fronds, kit.mats.frond, nPine, false);
       const col = new THREE.Color();
-      const mBase = new THREE.Matrix4(), mSub = new THREE.Matrix4(), mOut = new THREE.Matrix4();
-      const qT = new THREE.Quaternion(), eT = new THREE.Euler(), vP = new THREE.Vector3(), vS = new THREE.Vector3(), vO = new THREE.Vector3();
-      // Colour variety per layer (multiplies the baked lime / emerald / teal vertex colours)
-      const mainTints = [0xffffff, 0xf4ffe6, 0xe8fad8, 0xf7ffd0, 0xdff5e4, 0xfffbe0];
-      const crownTints = [0xfffbd0, 0xf2ffc0, 0xffffff, 0xf7ffd8];
-      const clumpTints = [0xcfe8c8, 0xc4ddc0, 0xd9efc9, 0xe2f2c4];
-      const coniTints = [0xffffff, 0xeaf6e8, 0xf6ffe6];
-      const trunkTints = [0xffffff, 0xe9dccb, 0xd8c6b0, 0xf3e8d8];
-      let ib = 0, ic = 0;
+      const mBase = new THREE.Matrix4(), qT = new THREE.Quaternion(), eT = new THREE.Euler(), vP = new THREE.Vector3(), vS = new THREE.Vector3();
+      const broadTints = [0xffffff, 0xf3ffdc, 0xe6f7d4, 0xfff6c8, 0xd9efd2, 0xf0ffe0];
+      const pineTints = [0xffffff, 0xe3f2e6, 0xf0fbe6];
+      const barkTints = [0xffffff, 0xe6d8c6, 0xcfbca4, 0xf2e6d2];
+      let ib = 0, ip = 0;
       treeInfo.forEach((T, i) => {
         const pt = T.pt, s = T.s;
-        eT.set(T.tx, T.yaw, T.tz);
-        qT.setFromEuler(eT);
+        qT.setFromEuler(eT.set(T.tx, T.yaw, T.tz));
         vP.set(pt[0], 0, pt[1]);
-        vS.set(s, s * T.sy, s);
+        vS.set(s * T.sx, s * T.sy, s * T.sx);
         mBase.compose(vP, qT, vS);
-        if (T.conifer) {
-          coniTrunkIM.setMatrixAt(ic, mBase);
-          col.setHex(trunkTints[i % trunkTints.length]);
-          coniTrunkIM.setColorAt(ic, col);
-          coniIM.setMatrixAt(ic, mBase);
-          col.setHex(coniTints[i % coniTints.length]);
-          coniIM.setColorAt(ic, col);
-          ic++;
+        col.setHex(barkTints[i % barkTints.length]);
+        if (T.pine) {
+          pTrunk.setMatrixAt(ip, mBase); pTrunk.setColorAt(ip, col);
+          pCore.setMatrixAt(ip, mBase); pFrond.setMatrixAt(ip, mBase);
+          col.setHex(pineTints[i % pineTints.length]);
+          pCore.setColorAt(ip, col); pFrond.setColorAt(ip, col);
+          ip++;
         } else {
-          trunkIM.setMatrixAt(ib, mBase);
-          col.setHex(trunkTints[i % trunkTints.length]);
-          trunkIM.setColorAt(ib, col);
-          canopyIM.setMatrixAt(ib, mBase);
-          col.setHex(mainTints[(i * 5 + 1) % mainTints.length]);
-          canopyIM.setColorAt(ib, col);
-          // crown cluster: slightly off-centre, rotated, smaller & sunnier
-          const ks = 0.92 + T.r1 * 0.3;
-          mSub.compose(vO.set(0.35 * T.side, 0.15 + T.r2 * 0.3, -0.25), qT.setFromEuler(eT.set(0, 1.3 + T.r1 * 2, 0)), vS.set(ks, ks, ks));
-          mOut.multiplyMatrices(mBase, mSub);
-          crownIM.setMatrixAt(ib, mOut);
-          col.setHex(crownTints[(i * 3) % crownTints.length]);
-          crownIM.setColorAt(ib, col);
-          if (useClump) {
-            const cs = 0.9 + T.r3 * 0.35;
-            mSub.compose(vO.set(-1.55 * T.side, -0.25 + T.r2 * 0.3, 0.85 - T.r1 * 1.4), qT.setFromEuler(eT.set(0, 3.1 + T.r3 * 2, 0)), vS.set(cs, cs, cs));
-            mOut.multiplyMatrices(mBase, mSub);
-            clumpIM.setMatrixAt(ib, mOut);
-            col.setHex(clumpTints[(i * 7) % clumpTints.length]);
-            clumpIM.setColorAt(ib, col);
-          }
+          bTrunk.setMatrixAt(ib, mBase); bTrunk.setColorAt(ib, col);
+          bClump.setMatrixAt(ib, mBase); bCards.setMatrixAt(ib, mBase);
+          col.setHex(broadTints[(i * 5 + 1) % broadTints.length]);
+          bClump.setColorAt(ib, col); bCards.setColorAt(ib, col);
           ib++;
         }
         addPropShadow(pt[0], 0.036, pt[1], 2.75 * s, 2.75 * s, 0);
         addCircleCol(pt[0], pt[1], 0.55 * s);
       });
-      [trunkIM, coniTrunkIM, canopyIM, crownIM, clumpIM, coniIM].forEach(im => {
+      [bTrunk, bClump, bCards, pTrunk, pCore, pFrond].forEach(im => {
         im.instanceMatrix.needsUpdate = true;
         if (im.instanceColor) im.instanceColor.needsUpdate = true;
+        worldGroup.add(im);
       });
-      trunkIM.count = nBroad; coniTrunkIM.count = nConi; canopyIM.count = nBroad; crownIM.count = nBroad; clumpIM.count = useClump ? nBroad : 0; coniIM.count = nConi;
-      worldGroup.add(trunkIM);
-      worldGroup.add(coniTrunkIM);
-      worldGroup.add(canopyIM);
-      worldGroup.add(crownIM);
-      if (useClump) worldGroup.add(clumpIM);
-      worldGroup.add(coniIM);
 
       // Curved Riverfront Corniche Palm Trees (arched two-segment fronds + wind sway + trunk contact shadows!)
       const palmXs = [];

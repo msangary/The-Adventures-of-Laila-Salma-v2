@@ -1363,92 +1363,360 @@ window.LailaSalma = window.LailaSalma || {};
     return cachedFoamRingMat;
   }
 
-  // Stylized Multi-Lobe Faceted Ghibli Foliage Canopy Geometry with Baked 3-Tone Cel Vertex Colors!
-  // Replaces smooth round spheres with 9 overlapping faceted icosahedron leaf clusters (lime-yellow sun tops,
-  // lush emerald midtones, cool teal underside shadows) in a single InstancedMesh-ready BufferGeometry!
-  function createMultiLobeCanopyGeo() {
-    const fCfg = (LS.GRAPHICS_CONFIG && LS.GRAPHICS_CONFIG.foliage) || {};
-    const cSun = new THREE.Color(fCfg.sunTop || 0xc9eb63);
-    const cMid = new THREE.Color(fCfg.midEmerald || 0x4aa84b);
-    const cShd = new THREE.Color(fCfg.shadeTeal || 0x276a5c);
-    const tmpCol = new THREE.Color();
-
-    // [x, y, z, radius, sx, sy, sz, rotY, biasTone]
-    const lobes = [
-      [ 0.00, 4.72,  0.00, 1.30, 1.18, 0.82, 1.14, 0.2,  0.22], // sunlit crown cap
-      [-0.78, 4.25,  0.48, 1.08, 1.16, 0.80, 1.10, 1.1,  0.14], // upper sun-left cluster
-      [ 0.82, 4.20, -0.36, 1.05, 1.14, 0.80, 1.12, 2.3,  0.12], // upper sun-right cluster
-      [-1.32, 3.46, -0.22, 1.14, 1.18, 0.78, 1.12, 0.7,  0.00], // lush mid-left bough
-      [ 1.30, 3.50,  0.34, 1.12, 1.16, 0.78, 1.14, 1.9,  0.00], // lush mid-right bough
-      [ 0.14, 3.42,  1.22, 1.10, 1.18, 0.76, 1.10, 2.8,  0.02], // lush mid-front bough
-      [-0.18, 3.48, -1.16, 1.08, 1.15, 0.78, 1.12, 3.6, -0.04], // mid-back bough
-      [-0.72, 2.88,  0.64, 0.94, 1.20, 0.70, 1.14, 4.2, -0.18], // cool teal lower-left tuck
-      [ 0.68, 2.90, -0.58, 0.92, 1.18, 0.70, 1.14, 5.1, -0.18]  // cool teal lower-right tuck
-    ];
-
-    const parts = [];
-    let totalVerts = 0;
-    for (let li = 0; li < lobes.length; li++) {
-      const L = lobes[li];
-      // Detail-1 Icosahedron gives crisp stylized Miyazaki leaf-cluster facets instead of smooth spheres!
-      const rawG = new THREE.IcosahedronGeometry(L[3], 1);
-      const g = rawG.index ? rawG.toNonIndexed() : rawG;
-      const pos = g.attributes.position;
-      for (let i = 0; i < pos.count; i++) {
-        let vx = pos.getX(i), vy = pos.getY(i), vz = pos.getZ(i);
-        const tuft = 1.0 + 0.10 * Math.sin(vx * 3.7 + li * 1.9) * Math.cos(vz * 3.5 - vy * 2.4);
-        vx *= L[4] * tuft;
-        vy *= L[5] * tuft;
-        vz *= L[6] * tuft;
-        // Flatten underside slightly like layered botanical bough pads
-        if (vy < 0) vy *= 0.78;
-        pos.setXYZ(i, vx, vy, vz);
-      }
-      g.rotateY(L[7]);
-      g.translate(L[0], L[1], L[2]);
-      g.computeVertexNormals();
-
-      const na = g.attributes.normal;
-      const pa = g.attributes.position;
-      const cols = new Float32Array(pa.count * 3);
-      for (let i = 0; i < pa.count; i++) {
-        const ny = na.getY(i);
-        const hNorm = Math.max(0, Math.min(1, (pa.getY(i) - 2.35) / 3.1));
-        const sunScore = ny * 0.58 + (hNorm - 0.45) * 0.62 + L[8];
-        if (sunScore > 0.24) {
-          const t = Math.min(1, (sunScore - 0.24) / 0.48);
-          tmpCol.copy(cMid).lerp(cSun, 0.45 + t * 0.55);
-        } else if (sunScore < -0.10) {
-          const t = Math.min(1, (-0.10 - sunScore) / 0.48);
-          tmpCol.copy(cMid).lerp(cShd, 0.45 + t * 0.55);
-        } else {
-          tmpCol.copy(cMid);
-        }
-        cols[i * 3] = tmpCol.r;
-        cols[i * 3 + 1] = tmpCol.g;
-        cols[i * 3 + 2] = tmpCol.b;
-      }
-      g.setAttribute('color', new THREE.BufferAttribute(cols, 3));
-      parts.push(g);
-      totalVerts += pa.count;
+  // ==========================================================================
+  // NATURAL TREE KIT (v2): smooth, hand-painted Ghibli foliage - NO flat facets, NO perfect cones.
+  //  - Canopies are many overlapping noise-displaced leaf clumps (indexed icospheres, analytic smooth
+  //    normals blended with a crown-radial direction, painted 3-tone vertex colours) plus alpha-cutout
+  //    leaf-cluster cards drawn procedurally on a canvas to break up the silhouette.
+  //  - Pines are drooping layers of needle-frond cards around soft dark boughs (not cones).
+  //  - Trunks are curved tapered tubes with root flare and limbs.
+  // Everything is a shared geometry/material so it can be instanced (6-7 draw calls for ALL trees).
+  // ==========================================================================
+  function ntRng(seed) {
+    let s = Math.floor(seed) % 2147483647; if (s <= 0) s += 2147483646;
+    return function () { s = (s * 16807) % 2147483647; return (s - 1) / 2147483646; };
+  }
+  const ntIcoCache = {};
+  function ntIcosphere(detail) {
+    if (ntIcoCache[detail]) return ntIcoCache[detail];
+    const raw = new THREE.IcosahedronGeometry(1, detail);
+    const p = raw.attributes.position;
+    const map = {}; const verts = []; const idx = [];
+    for (let i = 0; i < p.count; i++) {
+      const x = p.getX(i), y = p.getY(i), z = p.getZ(i);
+      const key = Math.round(x * 4000) + '_' + Math.round(y * 4000) + '_' + Math.round(z * 4000);
+      let id = map[key];
+      if (id === undefined) { id = verts.length / 3; map[key] = id; verts.push(x, y, z); }
+      idx.push(id);
     }
-
-    const posOut = new Float32Array(totalVerts * 3);
-    const normOut = new Float32Array(totalVerts * 3);
-    const colOut = new Float32Array(totalVerts * 3);
-    let off = 0;
-    parts.forEach(g => {
-      posOut.set(g.attributes.position.array, off);
-      normOut.set(g.attributes.normal.array, off);
-      colOut.set(g.attributes.color.array, off);
-      off += g.attributes.position.array.length;
-      g.dispose();
+    raw.dispose();
+    ntIcoCache[detail] = { verts: new Float32Array(verts), idx: idx };
+    return ntIcoCache[detail];
+  }
+  function ntSmooth(a, b, x) { const t = Math.max(0, Math.min(1, (x - a) / (b - a))); return t * t * (3 - 2 * t); }
+  function ntPalette(kind) {
+    const fCfg = (LS.GRAPHICS_CONFIG && LS.GRAPHICS_CONFIG.foliage) || {};
+    if (kind === 'pine') {
+      return { sun: new THREE.Color(0x7fb77a), mid: new THREE.Color(0x3f8a58), shade: new THREE.Color(0x1f5448) };
+    }
+    return {
+      sun: new THREE.Color(0xa9d95c),
+      mid: new THREE.Color(0x4f9f48),
+      shade: new THREE.Color(0x2a6a50)
+    };
+  }
+  function ntToneColor(out, pal, tone, noise) {
+    // tone in 0..1 (0 shade, .5 mid, 1 sun); noise nudges hue toward warm yellow-green for a painted look
+    if (tone < 0.5) out.copy(pal.shade).lerp(pal.mid, tone * 2);
+    else out.copy(pal.mid).lerp(pal.sun, (tone - 0.5) * 2);
+    if (noise) { out.r += noise * 0.05; out.g += noise * 0.03; out.b -= noise * 0.02; }
+    return out;
+  }
+  // specs: [cx, cy, cz, radius, sx, sy, sz, seed, toneBias]
+  function ntBuildClumps(specs, crownRef, pal, detail, ampl) {
+    const ico = ntIcosphere(detail || 2);
+    const nv = ico.verts.length / 3;
+    const P = [], N = [], C = [], I = [];
+    const col = new THREE.Color();
+    const amp = ampl === undefined ? 1 : ampl;
+    specs.forEach((S, si) => {
+      const rnd = ntRng(S[7] * 977 + 13 + si);
+      const ph0 = rnd() * 6.28, ph1 = rnd() * 6.28, ph2 = rnd() * 6.28;
+      const base = P.length / 3;
+      for (let v = 0; v < nv; v++) {
+        const dx = ico.verts[v * 3], dy = ico.verts[v * 3 + 1], dz = ico.verts[v * 3 + 2];
+        const n1 = Math.sin(dx * 2.6 + ph0) * Math.cos(dz * 2.9 + ph1 + dy * 1.7);
+        const n2 = Math.sin(dx * 5.9 + dy * 4.7 + ph2) * Math.cos(dz * 5.4 - dy * 3.6 + ph0);
+        const n3 = Math.sin(dx * 11.3 + dz * 9.1 + ph1) * Math.cos(dy * 10.2 + ph2);
+        const k = 1 + amp * (0.15 * n1 + 0.09 * n2 + 0.04 * n3);
+        const squash = dy < 0 ? 0.80 : 1.0;
+        const px = S[0] + dx * S[3] * S[4] * k;
+        const py = S[1] + dy * S[3] * S[5] * k * squash;
+        const pz = S[2] + dz * S[3] * S[6] * k;
+        P.push(px, py, pz);
+        let lx = dx / S[4], ly = dy / S[5], lz = dz / S[6];
+        let ll = Math.hypot(lx, ly, lz) || 1; lx /= ll; ly /= ll; lz /= ll;
+        let cx = px - crownRef[0], cy = (py - crownRef[1]) * 1.25 + 0.25, cz = pz - crownRef[2];
+        let cl = Math.hypot(cx, cy, cz) || 1; cx /= cl; cy /= cl; cz /= cl;
+        let nx = lx * 0.55 + cx * 0.45, ny = ly * 0.55 + cy * 0.45, nz = lz * 0.55 + cz * 0.45;
+        const nl = Math.hypot(nx, ny, nz) || 1; nx /= nl; ny /= nl; nz /= nl;
+        N.push(nx, ny, nz);
+        const sunScore = ny * 0.62 + (py - crownRef[1]) * 0.13 + S[8] + 0.10 * n2;
+        ntToneColor(col, pal, ntSmooth(-0.55, 0.75, sunScore), n1);
+        C.push(col.r, col.g, col.b);
+      }
+      for (let i = 0; i < ico.idx.length; i++) I.push(base + ico.idx[i]);
     });
-    const merged = new THREE.BufferGeometry();
-    merged.setAttribute('position', new THREE.BufferAttribute(posOut, 3));
-    merged.setAttribute('normal', new THREE.BufferAttribute(normOut, 3));
-    merged.setAttribute('color', new THREE.BufferAttribute(colOut, 3));
-    return merged;
+    const g = new THREE.BufferGeometry();
+    g.setAttribute('position', new THREE.Float32BufferAttribute(P, 3));
+    g.setAttribute('normal', new THREE.Float32BufferAttribute(N, 3));
+    g.setAttribute('color', new THREE.Float32BufferAttribute(C, 3));
+    g.setIndex(I);
+    return g;
+  }
+  // Alpha-cutout leaf-cluster card: soft-edged almond leaves sprayed from the bottom centre (hand painted look)
+  let ntLeafCardTex = null;
+  function ntGetLeafCardTex() {
+    if (ntLeafCardTex) return ntLeafCardTex;
+    const c = document.createElement('canvas'); c.width = 128; c.height = 128;
+    const x = c.getContext('2d');
+    const rnd = ntRng(7771);
+    function leaf(cx, cy, ang, len, wid, light) {
+      x.save(); x.translate(cx, cy); x.rotate(ang);
+      x.beginPath();
+      x.moveTo(0, 0);
+      x.bezierCurveTo(wid, -len * 0.25, wid * 0.9, -len * 0.75, 0, -len);
+      x.bezierCurveTo(-wid * 0.9, -len * 0.75, -wid, -len * 0.25, 0, 0);
+      x.closePath();
+      const gr = x.createLinearGradient(0, 0, 0, -len);
+      gr.addColorStop(0, 'hsl(95,22%,' + (light - 14) + '%)');
+      gr.addColorStop(1, 'hsl(88,30%,' + light + '%)');
+      x.fillStyle = gr; x.fill();
+      x.strokeStyle = 'hsla(110,25%,' + (light - 26) + '%,0.65)'; x.lineWidth = 1.2;
+      x.beginPath(); x.moveTo(0, -2); x.lineTo(0, -len * 0.86); x.stroke();
+      x.restore();
+    }
+    for (let i = 0; i < 46; i++) {
+      const ring = rnd();
+      const ang = (rnd() - 0.5) * 2.6 + (rnd() < 0.5 ? 0 : 0);
+      const cx = 64 + (rnd() - 0.5) * 70 * ring;
+      const cy = 118 - rnd() * 44;
+      leaf(cx, cy, ang, 30 + rnd() * 26, 7 + rnd() * 6, 66 + rnd() * 30);
+    }
+    ntLeafCardTex = new THREE.CanvasTexture(c);
+    ntLeafCardTex.encoding = THREE.sRGBEncoding;
+    if (THREE.LinearMipmapLinearFilter) ntLeafCardTex.minFilter = THREE.LinearMipmapLinearFilter;
+    return ntLeafCardTex;
+  }
+  // Needle frond card for drooping pine boughs
+  let ntFrondTex = null;
+  function ntGetFrondTex() {
+    if (ntFrondTex) return ntFrondTex;
+    const c = document.createElement('canvas'); c.width = 128; c.height = 256;
+    const x = c.getContext('2d');
+    const rnd = ntRng(9137);
+    x.lineCap = 'round';
+    // central twig (v runs bottom->top in canvas; uv.v=0 at base => canvas bottom)
+    x.strokeStyle = 'hsl(30,25%,48%)'; x.lineWidth = 3;
+    x.beginPath(); x.moveTo(64, 256); x.lineTo(64, 14); x.stroke();
+    for (let y = 252; y > 8; y -= 4.2) {
+      const t = 1 - y / 256;                       // 0 base .. 1 tip
+      const reach = (10 + 48 * Math.sin(Math.PI * Math.min(1, t * 0.92 + 0.06))) * (0.8 + rnd() * 0.35);
+      [-1, 1].forEach(sd => {
+        const ang = 0.55 + rnd() * 0.35;           // sweep toward the tip
+        const ex = 64 + sd * Math.cos(ang) * reach;
+        const ey = y - Math.sin(ang) * reach * 0.55 + reach * 0.15;
+        const light = 62 + rnd() * 30;
+        x.strokeStyle = 'hsl(' + (112 + rnd() * 18) + ',' + (22 + rnd() * 14) + '%,' + light + '%)';
+        x.lineWidth = 2.4 + rnd() * 1.3;
+        x.beginPath(); x.moveTo(64, y); x.quadraticCurveTo(64 + sd * reach * 0.5, y - 3, ex, ey); x.stroke();
+      });
+    }
+    ntFrondTex = new THREE.CanvasTexture(c);
+    ntFrondTex.encoding = THREE.sRGBEncoding;
+    return ntFrondTex;
+  }
+  function ntMerge(list, withUv) {
+    const P = [], N = [], C = [], U = [], I = [];
+    list.forEach(g => {
+      const base = P.length / 3;
+      const p = g.attributes.position, n = g.attributes.normal, c = g.attributes.color, u = g.attributes.uv;
+      for (let i = 0; i < p.count; i++) {
+        P.push(p.getX(i), p.getY(i), p.getZ(i));
+        N.push(n.getX(i), n.getY(i), n.getZ(i));
+        if (c) C.push(c.getX(i), c.getY(i), c.getZ(i));
+        if (withUv && u) U.push(u.getX(i), u.getY(i));
+      }
+      const ix = g.index;
+      for (let i = 0; i < ix.count; i++) I.push(base + ix.getX(i));
+    });
+    const out = new THREE.BufferGeometry();
+    out.setAttribute('position', new THREE.Float32BufferAttribute(P, 3));
+    out.setAttribute('normal', new THREE.Float32BufferAttribute(N, 3));
+    if (C.length) out.setAttribute('color', new THREE.Float32BufferAttribute(C, 3));
+    if (withUv && U.length) out.setAttribute('uv', new THREE.Float32BufferAttribute(U, 2));
+    out.setIndex(I);
+    return out;
+  }
+  // Crown specs shared by the broadleaf kit and the (smooth) multi-lobe canopy geometry
+  function ntBroadSpecs(seed) {
+    const rnd = ntRng(seed || 101);
+    const specs = [[0, 4.3, 0, 1.25, 1.0, 0.86, 1.0, 1, 0.12]];
+    // inner ring of leaf masses
+    for (let i = 0; i < 6; i++) {
+      const a = (i / 6) * Math.PI * 2 + rnd() * 0.5;
+      const rr = 1.25 + rnd() * 0.35;
+      specs.push([Math.cos(a) * rr, 3.75 + rnd() * 0.8, Math.sin(a) * rr, 0.95 + rnd() * 0.2, 1.1, 0.84, 1.1, 2 + i, 0.02 + (rnd() - 0.5) * 0.12]);
+    }
+    // outer skirt: lower, wider lumps that give the crown its irregular rounded outline
+    for (let i = 0; i < 5; i++) {
+      const a = (i / 5) * Math.PI * 2 + 0.4 + rnd() * 0.6;
+      const rr = 1.85 + rnd() * 0.35;
+      specs.push([Math.cos(a) * rr, 3.2 + rnd() * 0.6, Math.sin(a) * rr, 0.72 + rnd() * 0.16, 1.15, 0.78, 1.15, 20 + i, -0.12 + (rnd() - 0.5) * 0.1]);
+    }
+    specs.push([0.35, 5.15, -0.2, 0.85, 1.05, 0.82, 1.05, 11, 0.22]);
+    specs.push([-0.5, 4.95, 0.45, 0.8, 1.05, 0.8, 1.05, 12, 0.18]);
+    specs.push([0.1, 3.0, 0.1, 0.9, 1.2, 0.6, 1.2, 13, -0.22]);
+    return specs;
+  }
+  function createMultiLobeCanopyGeo() {
+    // Smooth, noise-displaced overlapping leaf clumps (replaces the old faceted icosahedron lobes)
+    return ntBuildClumps(ntBroadSpecs(101), [0, 4.0, 0], ntPalette('broad'), 2, 1);
+  }
+  function ntBuildCards(specs, crownRef, pal, seed, perUnit, sizeMul, cardNormalMix) {
+    const rnd = ntRng(seed);
+    const P = [], N = [], C = [], U = [], I = [];
+    const col = new THREE.Color();
+    specs.forEach((S, si) => {
+      const cnt = Math.max(3, Math.round(S[3] * perUnit));
+      for (let j = 0; j < cnt; j++) {
+        let dx, dy, dz, l;
+        do { dx = rnd() * 2 - 1; dy = rnd() * 2 - 1 + 0.25; dz = rnd() * 2 - 1; l = Math.hypot(dx, dy, dz); } while (l > 1 || l < 0.2);
+        dx /= l; dy /= l; dz /= l;
+        const sc = 1.0 + rnd() * 0.2;
+        const px = S[0] + dx * S[3] * S[4] * sc, py = S[1] + dy * S[3] * S[5] * sc, pz = S[2] + dz * S[3] * S[6] * sc;
+        // basis facing outward
+        let ux = -dz, uy = 0, uz = dx; let ul = Math.hypot(ux, uz);
+        if (ul < 0.05) { ux = 1; uz = 0; ul = 1; }
+        ux /= ul; uz /= ul;
+        const vx = dy * uz - dz * uy, vy = dz * ux - dx * uz, vz = dx * uy - dy * ux;
+        const roll = rnd() * 6.283, cr = Math.cos(roll), sr = Math.sin(roll);
+        const a1x = ux * cr + vx * sr, a1y = uy * cr + vy * sr, a1z = uz * cr + vz * sr;
+        const a2x = -ux * sr + vx * cr, a2y = -uy * sr + vy * cr, a2z = -uz * sr + vz * cr;
+        const sz = (0.85 + rnd() * 0.55) * (0.72 + S[3] * 0.34) * (sizeMul || 1) * 0.5;
+        let cx = px - crownRef[0], cy = (py - crownRef[1]) * 1.2 + 0.25, cz = pz - crownRef[2];
+        let cl = Math.hypot(cx, cy, cz) || 1; cx /= cl; cy /= cl; cz /= cl;
+        const m = cardNormalMix === undefined ? 0.5 : cardNormalMix;
+        let nx = dx * (1 - m) + cx * m, ny = dy * (1 - m) + cy * m, nz = dz * (1 - m) + cz * m;
+        const nl = Math.hypot(nx, ny, nz) || 1; nx /= nl; ny /= nl; nz /= nl;
+        const sunScore = ny * 0.62 + (py - crownRef[1]) * 0.13 + S[8] + 0.02;
+        ntToneColor(col, pal, ntSmooth(-0.5, 0.7, sunScore), (rnd() - 0.5) * 1.2);
+        const base = P.length / 3;
+        [[-1, -1, 0, 0], [1, -1, 1, 0], [1, 1, 1, 1], [-1, 1, 0, 1]].forEach(q => {
+          P.push(px + (a1x * q[0] + a2x * q[1]) * sz, py + (a1y * q[0] + a2y * q[1]) * sz, pz + (a1z * q[0] + a2z * q[1]) * sz);
+          N.push(nx, ny, nz); C.push(col.r, col.g, col.b); U.push(q[2], q[3]);
+        });
+        I.push(base, base + 1, base + 2, base, base + 2, base + 3);
+      }
+    });
+    const g = new THREE.BufferGeometry();
+    g.setAttribute('position', new THREE.Float32BufferAttribute(P, 3));
+    g.setAttribute('normal', new THREE.Float32BufferAttribute(N, 3));
+    g.setAttribute('color', new THREE.Float32BufferAttribute(C, 3));
+    g.setAttribute('uv', new THREE.Float32BufferAttribute(U, 2));
+    g.setIndex(I);
+    return g;
+  }
+  function ntBuildFronds(tiers, pal, seed) {
+    const rnd = ntRng(seed);
+    const P = [], N = [], C = [], U = [], I = [];
+    const col = new THREE.Color();
+    const SEG = 5;
+    tiers.forEach((T, ti) => {
+      // T: [y0, reach, count, width, droop]
+      const cnt = T[2];
+      for (let k = 0; k < cnt; k++) {
+        const a = (k / cnt) * Math.PI * 2 + (ti % 2) * 0.35 + (rnd() - 0.5) * 0.45;
+        const reach = T[1] * (0.84 + rnd() * 0.3);
+        const wid = T[3] * (0.85 + rnd() * 0.3);
+        const droop = T[4] * (0.8 + rnd() * 0.5);
+        const y0 = T[0] + (rnd() - 0.5) * 0.18;
+        const base = P.length / 3;
+        const ca = Math.cos(a), sa = Math.sin(a);
+        for (let i = 0; i <= SEG; i++) {
+          const t = i / SEG;
+          const along = reach * t;
+          const hy = 0.22 * Math.sin(Math.PI * Math.min(1, t * 0.8)) - droop * t * t;
+          const w = wid * (0.30 + 0.75 * Math.sin(Math.PI * Math.min(1, t * 0.88 + 0.08))) * 0.5;
+          const cx = ca * along, cz = sa * along, cy = y0 + hy;
+          const sx = -sa * w, sz = ca * w;
+          // gentle trough so the frond reads as a leafy bough, not a flat ribbon
+          const lift = w * 0.22;
+          [[-1, 0], [1, 1]].forEach(s => {
+            P.push(cx + sx * s[0], cy + lift, cz + sz * s[0]);
+            const up = 0.55, out = 0.45;
+            let nx = ca * out, ny = up, nz = sa * out; const nl = Math.hypot(nx, ny, nz); N.push(nx / nl, ny / nl, nz / nl);
+            const tone = ntSmooth(0, 1, 0.25 + t * 0.55 + ti * 0.05 + (rnd() - 0.5) * 0.12);
+            ntToneColor(col, pal, tone * 0.85, (rnd() - 0.5));
+            C.push(col.r, col.g, col.b); U.push(s[1], t);
+          });
+        }
+        for (let i = 0; i < SEG; i++) {
+          const a0 = base + i * 2;
+          I.push(a0, a0 + 1, a0 + 3, a0, a0 + 3, a0 + 2);
+        }
+      }
+    });
+    const g = new THREE.BufferGeometry();
+    g.setAttribute('position', new THREE.Float32BufferAttribute(P, 3));
+    g.setAttribute('normal', new THREE.Float32BufferAttribute(N, 3));
+    g.setAttribute('color', new THREE.Float32BufferAttribute(C, 3));
+    g.setAttribute('uv', new THREE.Float32BufferAttribute(U, 2));
+    g.setIndex(I);
+    return g;
+  }
+  function ntTubeGeo(pts, rBase, rTip, segs, radial, uvScale) {
+    const curve = new THREE.CatmullRomCurve3(pts);
+    const g = makeTaperedBranch(curve, segs, rBase, rTip, radial);
+    return g;
+  }
+  let ntKit = null;
+  function getNaturalTreeKit() {
+    if (ntKit) return ntKit;
+    const wAmp = (LS.GRAPHICS_CONFIG && LS.GRAPHICS_CONFIG.wind && LS.GRAPHICS_CONFIG.wind.foliageAmp) || 0.10;
+    const palB = ntPalette('broad'), palP = ntPalette('pine');
+    const V = (x, y, z) => new THREE.Vector3(x, y, z);
+
+    // ---- broadleaf ----
+    const specs = ntBroadSpecs(101);
+    const trunkParts = [];
+    trunkParts.push(ntTubeGeo([V(0, 0, 0), V(0.05, 1.0, 0.03), V(-0.06, 2.0, -0.03), V(0.0, 3.1, 0.02), V(0.05, 3.7, 0)], 0.36, 0.14, 12, 9));
+    for (let r = 0; r < 5; r++) {
+      const ra = r / 5 * Math.PI * 2 + 0.3;
+      trunkParts.push(ntTubeGeo([V(Math.cos(ra) * 0.12, 0.65, Math.sin(ra) * 0.12), V(Math.cos(ra) * 0.40, 0.22, Math.sin(ra) * 0.40), V(Math.cos(ra) * 0.78, -0.03, Math.sin(ra) * 0.78)], 0.17, 0.05, 5, 6));
+    }
+    for (let b = 0; b < 4; b++) {
+      const ba = b / 4 * Math.PI * 2 + 0.6;
+      trunkParts.push(ntTubeGeo([V(0.0, 2.5 + b * 0.18, 0.0), V(Math.cos(ba) * 0.5, 3.2 + b * 0.12, Math.sin(ba) * 0.5), V(Math.cos(ba) * 1.15, 3.95 + b * 0.1, Math.sin(ba) * 1.15)], 0.12, 0.04, 6, 6));
+    }
+    const broad = {
+      trunk: ntMerge(trunkParts, true),
+      clumps: ntBuildClumps(specs, [0, 4.0, 0], palB, 2, 1),
+      cards: ntBuildCards(specs, [0, 4.0, 0], palB, 5309, 15, 1.45, 0.5)
+    };
+
+    // ---- pine / conifer ----
+    const pTrunkParts = [ntTubeGeo([V(0, 0, 0), V(0.05, 1.8, 0.03), V(-0.04, 3.6, -0.02), V(0.02, 5.5, 0)], 0.30, 0.05, 12, 8)];
+    for (let r = 0; r < 4; r++) {
+      const ra = r / 4 * Math.PI * 2 + 0.5;
+      pTrunkParts.push(ntTubeGeo([V(Math.cos(ra) * 0.1, 0.5, Math.sin(ra) * 0.1), V(Math.cos(ra) * 0.34, 0.15, Math.sin(ra) * 0.34), V(Math.cos(ra) * 0.62, -0.02, Math.sin(ra) * 0.62)], 0.14, 0.04, 4, 6));
+    }
+    const coreSpecs = [
+      [0, 2.2, 0, 1.05, 1.0, 0.78, 1.0, 31, -0.05], [0.05, 3.1, 0, 0.88, 1.0, 0.78, 1.0, 32, 0.0],
+      [-0.04, 3.95, 0.03, 0.70, 1.0, 0.8, 1.0, 33, 0.04], [0, 4.7, 0, 0.50, 1.0, 0.85, 1.0, 34, 0.08], [0, 5.35, 0, 0.30, 1.0, 0.9, 1.0, 35, 0.12]
+    ];
+    const tiers = [];
+    const nT = 7;
+    for (let t = 0; t < nT; t++) {
+      const f = t / (nT - 1);
+      tiers.push([1.35 + t * 0.62, 2.35 - f * 1.55, Math.round(11 - f * 5), 1.55 - f * 0.55, 0.95 - f * 0.4]);
+    }
+    const pine = {
+      trunk: ntMerge(pTrunkParts, true),
+      core: ntBuildClumps(coreSpecs, [0, 3.6, 0], palP, 2, 0.8),
+      fronds: ntBuildFronds(tiers, palP, 4421)
+    };
+
+    // ---- materials ----
+    const barkTex = getPaintedTex('bark', 1, 2);
+    const mats = {
+      bark: createGhibliMat(0x7d5f48, {}),
+      clump: createGhibliMat(0xffffff, { vertexColors: true, windSway: wAmp }),
+      card: createGhibliMat(0xffffff, { vertexColors: true, map: ntGetLeafCardTex(), alphaTest: 0.5, side: THREE.DoubleSide, windSway: wAmp }),
+      frond: createGhibliMat(0xffffff, { vertexColors: true, map: ntGetFrondTex(), alphaTest: 0.45, side: THREE.DoubleSide, windSway: wAmp * 0.8 })
+    };
+    ntKit = { broad: broad, pine: pine, mats: mats };
+    return ntKit;
   }
 
   function updateGhibliFrame(dt, elapsed) {
@@ -1741,6 +2009,7 @@ window.LailaSalma = window.LailaSalma || {};
     createGhibliWaterMat: createGhibliWaterMat,
     createFoamRingMaterial: createFoamRingMaterial,
     createMultiLobeCanopyGeo: createMultiLobeCanopyGeo,
+    getNaturalTreeKit: getNaturalTreeKit,
     update: updateGhibliFrame,
     clearWorldSway: clearWorldSway,
     setTimeLighting: setTimeLighting
