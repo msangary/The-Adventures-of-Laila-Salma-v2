@@ -848,7 +848,7 @@ window.LailaSalma = window.LailaSalma || {};
       // v2 Area 1: the gate (pillars, arch sign, boom arm, guard booth) is built in area1_home_community.js
 
       // Courtyard benches facing the garden fountain + Bougainvillea garden beds & Roundabout Crosswalks (Area 6!)
-      [[-4.8, 3.0, Math.PI / 2], [4.8, 3.0, -Math.PI / 2]].forEach(b => {
+      [[-5.0, 6.0, 2.11], [5.0, 6.0, -2.11]].forEach(b => { // v2: moved to the edge of the paved circle, facing the fountain, clear of the walking route
         const bn = createParkBench();
         bn.position.set(b[0], 0, b[1]); bn.rotation.y = b[2];
         worldGroup.add(bn);
